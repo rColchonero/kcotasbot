@@ -1,0 +1,115 @@
+import os
+import sqlite3
+from datetime import datetime
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+)
+
+TOKEN = os.environ.get("TELEGRAM_TOKEN")
+
+def init_db():
+    conn = sqlite3.connect("registro_bebe.db")
+    cursor = conn.cursor()
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS registros (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            usuario_id INTEGER,
+            tipo TEXT,
+            fecha_hora TEXT
+        )
+    ''')
+    conn.commit()
+    conn.close()
+
+def guardar_evento(usuario_id, tipo):
+    conn = sqlite3.connect("registro_bebe.db")
+    cursor = conn.cursor()
+    ahora = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    cursor.execute('INSERT INTO registros (usuario_id, tipo, fecha_hora) VALUES (?, ?, ?)', (usuario_id, tipo, ahora))
+    conn.commit()
+    conn.close()
+
+def obtener_resumen(usuario_id):
+    conn = sqlite3.connect("registro_bebe.db")
+    cursor = conn.cursor()
+    
+    cursor.execute('SELECT tipo, COUNT(*) FROM registros WHERE usuario_id = ? GROUP BY tipo', (usuario_id,))
+    conteos = dict(cursor.fetchall())
+    
+    cursor.execute('SELECT tipo, fecha_hora FROM registros WHERE usuario_id = ? ORDER BY id DESC LIMIT 5', (usuario_id,))
+    ultimos_eventos = cursor.fetchall()
+    conn.close()
+    
+    biberones = conteos.get('biberon', 0)
+    cacas = conteos.get('caca', 0)
+    panales = conteos.get('panal', 0)
+    dormidos = conteos.get('dormido', 0)
+
+    resumen = (
+        f"📊 **RESUMEN DEL REGISTRO** 📊\n\n"
+        f"🍼 Biberones: {biberones}\n"
+        f"💩 Caca: {cacas}\n"
+        f"🧷 Pañales: {panales}\n"
+        f"😴 Siestas/Sueño: {dormidos}\n\n"
+        f"🕒 **Últimos registros:**\n"
+    )
+
+    if ultimos_eventos:
+        for tipo, fecha in ultimos_eventos:
+            emoji = {"biberon": "🍼", "caca": "💩", "panal": "🧷", "dormido": "😴"}.get(tipo, "🔹")
+            hora_formateada = datetime.strptime(fecha, '%Y-%m-%d %H:%M:%S').strftime('%d/%m %H:%M')
+            resumen += f"• {emoji} {tipo.capitalize()} - {hora_formateada}\n"
+    else:
+        resumen += "Aún no hay registros guardados."
+
+    return resumen
+
+def obtener_teclado():
+    keyboard = [
+        [
+            InlineKeyboardButton("🍼 Biberón", callback_data='biberon'),
+            InlineKeyboardButton("💩 Caca", callback_data='caca'),
+        ],
+        [
+            InlineKeyboardButton("🧷 Pañal", callback_data='panal'),
+            InlineKeyboardButton("😴 Dormido", callback_data='dormido'),
+        ],
+    ]
+    return InlineKeyboardMarkup(keyboard)
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.message.from_user.id
+    resumen = obtener_resumen(user_id)
+    await update.message.reply_text(
+        f"¡Hola! Toca un botón para registrar la actividad de tu bebé:\n\n{resumen}",
+        reply_markup=obtener_teclado(),
+        parse_mode='Markdown'
+    )
+
+async def boton_pulsado(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    user_id = query.from_user.id
+    tipo_evento = query.data
+
+    guardar_evento(user_id, tipo_evento)
+    nuevo_resumen = obtener_resumen(user_id)
+    
+    await query.edit_message_text(
+        text=f"✅ **Registrado correctamente.**\n\n{nuevo_resumen}",
+        reply_markup=obtener_teclado(),
+        parse_mode='Markdown'
+    )
+
+if __name__ == '__main__':
+    init_db()
+    app = Application.builder().token(TOKEN).build()  
+    app.add_handler(CommandHandler('start', start))
+    app.add_handler(CallbackQueryHandler(boton_pulsado))
+    print("Bot encendido correctamente...")
+    app.run_polling()
